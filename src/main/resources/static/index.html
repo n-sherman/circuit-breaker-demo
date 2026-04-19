@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Circuit Breaker Demo — Resilience4j</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:       #f8f7f5;
+      --surface:  #ffffff;
+      --border:   rgba(0,0,0,0.1);
+      --border2:  rgba(0,0,0,0.18);
+      --text:     #1a1a18;
+      --muted:    #6b6b66;
+      --hint:     #9c9a92;
+      --radius:   10px;
+      --mono:     'Menlo', 'Consolas', monospace;
+
+      --closed-bg:   #eaf3de; --closed-fg: #3b6d11; --closed-bd: #639922;
+      --open-bg:     #fcebeb; --open-fg:   #a32d2d; --open-bd:   #e24b4a;
+      --half-bg:     #faeeda; --half-fg:   #854f0b; --half-bd:   #ba7517;
+      --success-col: #3b6d11;
+      --fail-col:    #a32d2d;
+      --block-col:   #888780;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg:      #1c1c1a;
+        --surface: #262624;
+        --border:  rgba(255,255,255,0.09);
+        --border2: rgba(255,255,255,0.16);
+        --text:    #e8e6de;
+        --muted:   #9c9a92;
+        --hint:    #6b6b66;
+        --closed-bg: #1d2e12; --closed-fg: #a3d46e; --closed-bd: #4a8a1c;
+        --open-bg:   #2e1414; --open-fg:   #f09090; --open-bd:   #b03535;
+        --half-bg:   #2c2010; --half-fg:   #e8a840; --half-bd:   #9a6510;
+      }
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 14px;
+      color: var(--text);
+      background: var(--bg);
+      min-height: 100vh;
+      padding: 2rem 1.5rem;
+    }
+
+    header {
+      max-width: 960px;
+      margin: 0 auto 2rem;
+    }
+    header h1 {
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    header p {
+      color: var(--muted);
+      margin-top: 4px;
+      font-size: 13px;
+    }
+
+    .layout {
+      max-width: 960px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      gap: 1.25rem;
+    }
+    @media (max-width: 720px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    /* ── Cards ── */
+    .card {
+      background: var(--surface);
+      border: 0.5px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem 1.25rem;
+    }
+    .card-title {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: .75rem;
+    }
+
+    /* ── State indicator ── */
+    #state-display {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: .75rem 1rem;
+      border-radius: 8px;
+      border: 1.5px solid var(--closed-bd);
+      background: var(--closed-bg);
+      transition: all .35s;
+      margin-bottom: 1.25rem;
+    }
+    #state-display.open   { border-color: var(--open-bd);   background: var(--open-bg); }
+    #state-display.half   { border-color: var(--half-bd);   background: var(--half-bg); }
+    #state-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--closed-bd); flex-shrink: 0;
+      transition: background .35s;
+    }
+    #state-display.open   #state-dot { background: var(--open-bd);  animation: pulse 1s ease-in-out infinite; }
+    #state-display.half   #state-dot { background: var(--half-bd);  animation: pulse 1.5s ease-in-out infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+    #state-name {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--closed-fg);
+      transition: color .35s;
+    }
+    #state-display.open   #state-name { color: var(--open-fg); }
+    #state-display.half   #state-name { color: var(--half-fg); }
+    #state-desc { font-size: 12px; color: var(--muted); }
+
+    /* ── State machine boxes ── */
+    .states-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 1.25rem;
+    }
+    .state-box {
+      border-radius: 8px;
+      border: 0.5px solid var(--border);
+      padding: .6rem .75rem;
+      opacity: 0.45;
+      transition: opacity .3s, border-color .3s, background .3s;
+    }
+    .state-box.active { opacity: 1; }
+    .state-box.active.closed { border-color: var(--closed-bd); background: var(--closed-bg); }
+    .state-box.active.open   { border-color: var(--open-bd);   background: var(--open-bg); }
+    .state-box.active.half   { border-color: var(--half-bd);   background: var(--half-bg); }
+    .state-box-name { font-size: 12px; font-weight: 600; margin-bottom: 3px; }
+    .state-box-desc { font-size: 11px; color: var(--muted); line-height: 1.4; }
+
+    /* ── Metrics ── */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 1.25rem;
+    }
+    .metric {
+      background: var(--bg);
+      border-radius: 8px;
+      padding: .6rem .75rem;
+    }
+    .metric-label { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+    .metric-value { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+
+    /* ── Progress bars ── */
+    .prog-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .prog-track {
+      height: 6px;
+      background: var(--bg);
+      border-radius: 3px;
+      overflow: hidden;
+      margin-bottom: .85rem;
+    }
+    .prog-fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: width .4s, background .4s;
+    }
+
+    /* ── Pipeline ── */
+    .pipeline {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: .75rem 1rem;
+      background: var(--bg);
+      border-radius: 8px;
+      margin-bottom: 1.25rem;
+      position: relative;
+      overflow: hidden;
+    }
+    .pipeline-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .pipeline-track {
+      flex: 1;
+      height: 8px;
+      background: var(--border);
+      border-radius: 4px;
+      position: relative;
+      overflow: hidden;
+    }
+    #pipeline-packet {
+      position: absolute;
+      left: -20px;
+      top: -4px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--closed-bd);
+      opacity: 0;
+      transition: none;
+    }
+    @keyframes pkt-fly { 0%{left:-20px;opacity:1} 80%{opacity:1} 100%{left:calc(100% + 20px);opacity:0} }
+
+    /* ── Controls ── */
+    .controls { display: flex; flex-direction: column; gap: .75rem; }
+    .control-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .control-row label { font-size: 12px; color: var(--muted); min-width: 110px; flex-shrink: 0; }
+    .control-row input[type=range] { flex: 1; accent-color: var(--closed-bd); }
+    .control-row .val { font-size: 12px; font-weight: 600; min-width: 36px; text-align: right; }
+
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: .25rem; }
+    button {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: 6px;
+      border: 0.5px solid var(--border2);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: background .15s;
+    }
+    button:hover { background: var(--bg); }
+    button:active { transform: scale(.97); }
+    button.primary {
+      background: var(--text);
+      color: var(--surface);
+      border-color: transparent;
+    }
+    button.primary:hover { opacity: .88; }
+    button.danger  { border-color: var(--open-bd); color: var(--open-fg); }
+    button.paused  { background: var(--bg); }
+
+    /* ── Log ── */
+    #log {
+      font-family: var(--mono);
+      font-size: 11px;
+      max-height: 200px;
+      overflow-y: auto;
+      line-height: 1.7;
+    }
+    .log-line {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 2px 0;
+      border-bottom: 0.5px solid var(--border);
+      color: var(--muted);
+    }
+    .log-line:last-child { border-bottom: none; }
+    .log-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .log-time { color: var(--hint); min-width: 60px; }
+
+    /* ── Countdown ── */
+    #countdown-section { display: none; }
+
+    /* ── Footer note ── */
+    .code-note {
+      max-width: 960px;
+      margin: 1.5rem auto 0;
+      font-size: 11px;
+      color: var(--hint);
+      text-align: center;
+    }
+
+    /* ── Full-width log row ── */
+    .log-row {
+      max-width: 960px;
+      margin: 1.25rem auto 0;
+    }
+
+    /* ── Tooltips ── */
+    [data-tip] {
+      position: relative;
+      cursor: help;
+      text-decoration: underline dotted;
+      text-underline-offset: 2px;
+    }
+    [data-tip]::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: calc(100% + 6px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--text);
+      color: var(--surface);
+      font-size: 11px;
+      font-weight: 400;
+      line-height: 1.45;
+      white-space: normal;
+      width: 220px;
+      padding: 6px 9px;
+      border-radius: 6px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity .15s;
+      z-index: 10;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    [data-tip]:hover::after { opacity: 1; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Circuit Breaker Demo</h1>
+  <p>Resilience4j + Spring Boot 3 — live pattern demonstration &middot; <a href="https://www.neilsherman.co.uk/blog/the-circuit-breaker-pattern.html" target="_blank" style="color:var(--muted);text-underline-offset:2px;">Read the blog post</a></p>
+</header>
+
+<div class="layout">
+
+  <!-- ── Left column ── -->
+  <div style="display:flex;flex-direction:column;gap:1.25rem;">
+
+    <!-- State indicator -->
+    <div class="card">
+      <div class="card-title">Circuit breaker state</div>
+
+      <div id="state-display" class="closed">
+        <div id="state-dot"></div>
+        <div>
+          <div id="state-name">CLOSED</div>
+          <div id="state-desc">Requests pass through normally</div>
+        </div>
+      </div>
+
+      <div class="states-row">
+        <div class="state-box closed active" id="box-closed">
+          <div class="state-box-name" style="color:var(--closed-fg)">Closed</div>
+          <div class="state-box-desc">Requests flow. Failures &amp; slow calls tracked.</div>
+        </div>
+        <div class="state-box open" id="box-open">
+          <div class="state-box-name" style="color:var(--open-fg)">Open</div>
+          <div class="state-box-desc">Fast-rejected — fallback returned immediately.</div>
+        </div>
+        <div class="state-box half" id="box-half">
+          <div class="state-box-name" style="color:var(--half-fg)">Half-open</div>
+          <div class="state-box-desc">Single probe allowed. Others use fallback.</div>
+        </div>
+      </div>
+
+      <!-- Pipeline -->
+      <div class="pipeline">
+        <span class="pipeline-label">Client</span>
+        <div class="pipeline-track">
+          <div id="pipeline-packet"></div>
+        </div>
+        <span class="pipeline-label">Service</span>
+      </div>
+
+      <!-- Failure rate progress -->
+      <div class="prog-label">
+        <span data-tip="Percentage of calls in the current sliding window that failed. When this crosses the failure threshold the circuit opens.">Failure rate (sliding window)</span>
+        <span id="lbl-failure-rate">—</span>
+      </div>
+      <div class="prog-track">
+        <div class="prog-fill" id="fill-failure-rate" style="width:0%;background:var(--closed-bd)"></div>
+      </div>
+
+      <!-- Slow call rate progress -->
+      <div class="prog-label">
+        <span data-tip="Percentage of calls in the current window that exceeded the slow-call duration threshold (1 s). Can also trip the circuit open if it crosses its own threshold.">Slow call rate (sliding window, &gt;1s)</span>
+        <span id="lbl-slow-rate">—</span>
+      </div>
+      <div class="prog-track">
+        <div class="prog-fill" id="fill-slow-rate" style="width:0%;background:var(--closed-bd)"></div>
+      </div>
+
+      <!-- Consecutive failures -->
+      <div class="prog-label">
+        <span data-tip="Unbroken run of downstream failures since the last success. Not used directly by Resilience4j — shown here as a visual signal that conditions are deteriorating.">Consecutive failures</span>
+        <span id="lbl-consec">0</span>
+      </div>
+      <div class="prog-track">
+        <div class="prog-fill" id="fill-consec" style="width:0%;background:var(--closed-bd)"></div>
+      </div>
+
+      <!-- Countdown (only shown when OPEN) -->
+      <div id="countdown-section">
+        <div class="prog-label">
+          <span>Timeout — open → half-open</span>
+          <span id="lbl-countdown">—</span>
+        </div>
+        <div class="prog-track">
+          <div class="prog-fill" id="fill-countdown" style="width:100%;background:var(--open-bd)"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Metrics -->
+    <div class="card">
+      <div class="card-title">Request metrics</div>
+      <div class="metrics-grid">
+        <div class="metric">
+          <div class="metric-label" data-tip="Every call attempted, including those blocked before reaching the downstream.">Total requests</div>
+          <div class="metric-value" id="m-total">0</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label" data-tip="Downstream was called and responded without throwing an exception.">Successful</div>
+          <div class="metric-value" id="m-ok" style="color:var(--success-col)">0</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label" data-tip="Downstream was called but threw an exception. Each failure is counted in the sliding window and can trip the circuit open. A fallback response was served.">Failed</div>
+          <div class="metric-value" id="m-fail" style="color:var(--fail-col)">0</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label" data-tip="Circuit was already OPEN — the request was fast-rejected before touching the downstream. Not counted in the sliding window. A fallback response was served.">Blocked</div>
+          <div class="metric-value" id="m-blocked" style="color:var(--block-col)">0</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ── Right column ── -->
+  <div style="display:flex;flex-direction:column;gap:1.25rem;">
+
+    <!-- Controls -->
+    <div class="card">
+      <div class="card-title">Controls</div>
+      <div class="controls">
+
+        <div class="control-row">
+          <label>Failure injection</label>
+          <input type="range" min="0" max="100" value="0" id="sl-failrate"
+                 oninput="document.getElementById('vl-failrate').textContent=this.value+'%'">
+          <span class="val" id="vl-failrate">0%</span>
+        </div>
+
+        <div class="control-row">
+          <label>Simulated latency</label>
+          <input type="range" min="0" max="3000" step="100" value="0" id="sl-latency"
+                 oninput="document.getElementById('vl-latency').textContent=this.value+'ms'">
+          <span class="val" id="vl-latency">0ms</span>
+        </div>
+
+        <div class="control-row">
+          <label>Request interval</label>
+          <input type="range" min="300" max="2000" step="100" value="700" id="sl-interval"
+                 oninput="document.getElementById('vl-interval').textContent=this.value+'ms'">
+          <span class="val" id="vl-interval">700ms</span>
+        </div>
+
+        <div class="btn-row">
+          <button class="primary" id="btn-run" onclick="toggleRun()">Start</button>
+          <button onclick="fireOnce()">Fire once</button>
+          <button class="danger" onclick="doReset()">Reset</button>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- CB config -->
+    <div class="card">
+      <div class="card-title">Breaker configuration</div>
+      <div class="controls">
+
+        <div class="control-row">
+          <label>Failure threshold</label>
+          <input type="range" min="10" max="90" step="5" value="50" id="sl-threshold"
+                 oninput="document.getElementById('vl-threshold').textContent=this.value+'%'">
+          <span class="val" id="vl-threshold">50%</span>
+        </div>
+
+        <div class="control-row">
+          <label>Window size</label>
+          <input type="range" min="3" max="20" value="10" id="sl-window"
+                 oninput="document.getElementById('vl-window').textContent=this.value">
+          <span class="val" id="vl-window">10</span>
+        </div>
+
+        <div class="control-row">
+          <label>Min calls</label>
+          <input type="range" min="1" max="10" value="5" id="sl-mincalls"
+                 oninput="document.getElementById('vl-mincalls').textContent=this.value">
+          <span class="val" id="vl-mincalls">5</span>
+        </div>
+
+        <div class="control-row">
+          <label>Open timeout</label>
+          <input type="range" min="1" max="30" value="5" id="sl-wait"
+                 oninput="document.getElementById('vl-wait').textContent=this.value+'s'">
+          <span class="val" id="vl-wait">5s</span>
+        </div>
+
+        <div class="btn-row">
+          <button onclick="applyConfig()">Apply config</button>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- Actuator links -->
+    <div class="card">
+      <div class="card-title">Actuator endpoints</div>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <a href="/actuator/health" target="_blank" style="font-size:12px;color:var(--muted);text-decoration:none;">/actuator/health</a>
+        <a href="/actuator/circuitbreakers" target="_blank" style="font-size:12px;color:var(--muted);text-decoration:none;">/actuator/circuitbreakers</a>
+        <a href="/actuator/metrics/resilience4j.circuitbreaker.calls" target="_blank" style="font-size:12px;color:var(--muted);text-decoration:none;">/actuator/metrics/resilience4j.circuitbreaker.calls</a>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ── Event log (full width) ── -->
+<div class="log-row">
+  <div class="card">
+    <div class="card-title">Event log</div>
+    <div id="log"></div>
+  </div>
+</div>
+
+<p class="code-note">Backed by Resilience4j CircuitBreaker — annotation and programmatic styles. See <code>CircuitBreakerService.java</code>.</p>
+
+<script>
+  const API = '';
+  let running = false;
+  let runInterval = null;
+  let pollInterval = null;
+  let openSinceMs = 0;
+
+  // ── Run / stop ────────────────────────────────────────────────────────
+  function toggleRun() {
+    running = !running;
+    const btn = document.getElementById('btn-run');
+    btn.textContent = running ? 'Pause' : 'Start';
+    btn.classList.toggle('primary', !running);
+    btn.classList.toggle('paused', running);
+    if (running) {
+      fireRequest();
+      scheduleNext();
+    } else {
+      clearTimeout(runInterval);
+    }
+  }
+
+  function scheduleNext() {
+    if (!running) return;
+    const ms = parseInt(document.getElementById('sl-interval').value);
+    runInterval = setTimeout(() => { fireRequest(); scheduleNext(); }, ms);
+  }
+
+  function fireOnce() { fireRequest(); }
+
+  // ── Fire a request ────────────────────────────────────────────────────
+  async function fireRequest() {
+    // Update failure rate and latency before each request
+    const failRate = parseInt(document.getElementById('sl-failrate').value);
+    const latency  = parseInt(document.getElementById('sl-latency').value);
+    await Promise.all([
+      fetch(API + '/api/failure-rate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rate: failRate })
+      }).catch(() => {}),
+      fetch(API + '/api/latency', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ms: latency })
+      }).catch(() => {})
+    ]);
+
+    const res = await fetch(API + '/api/request', { method: 'POST' }).catch(() => null);
+    if (!res) { addLog('error', 'Cannot reach server — is Spring Boot running?'); return; }
+
+    const data = await res.json();
+    animatePacket(data.outcome);
+    addLog(data.outcome, data.message + ' [' + data.state + ']');
+    await refreshState();
+  }
+
+  // ── Packet animation ──────────────────────────────────────────────────
+  function animatePacket(outcome) {
+    const pkt = document.getElementById('pipeline-packet');
+    const color = outcome === 'SUCCESS' ? 'var(--closed-bd)'
+                : outcome === 'FAILURE' ? 'var(--open-bd)'
+                : 'var(--hint)';
+    pkt.style.background = color;
+    pkt.style.animation = 'none';
+    void pkt.offsetWidth;
+    pkt.style.animation = 'pkt-fly 0.85s ease-in forwards';
+  }
+
+  // ── State refresh ─────────────────────────────────────────────────────
+  async function refreshState() {
+    const res = await fetch(API + '/api/state').catch(() => null);
+    if (!res) return;
+    const s = await res.json();
+
+    // State display
+    const st = s.state.toLowerCase().replace('_open', '').replace('half', 'half');
+    const cls = s.state === 'CLOSED' ? 'closed' : s.state === 'OPEN' ? 'open' : 'half';
+    const display = document.getElementById('state-display');
+    display.className = cls;
+    document.getElementById('state-name').textContent = s.state.replace('_', '-');
+    document.getElementById('state-desc').textContent =
+        s.state === 'CLOSED'    ? 'Requests pass through. Failures and slow calls tracked.' :
+        s.state === 'OPEN'      ? 'Fast-rejected — no downstream call made, fallback returned.' :
+        'Single probe allowed. All others use fallback.';
+
+    ['closed','open','half'].forEach(k => {
+      const box = document.getElementById('box-' + k);
+      box.className = 'state-box ' + k;
+      const match = (k === 'closed' && s.state === 'CLOSED') ||
+                    (k === 'open'   && s.state === 'OPEN')   ||
+                    (k === 'half'   && s.state === 'HALF_OPEN');
+      if (match) box.classList.add('active');
+    });
+
+    // Metrics
+    document.getElementById('m-total').textContent   = s.totalRequests;
+    document.getElementById('m-ok').textContent      = s.totalSuccesses;
+    document.getElementById('m-fail').textContent    = s.totalFailures;
+    document.getElementById('m-blocked').textContent = s.totalBlocked;
+
+    // Failure rate bar
+    const fr = s.failureRate >= 0 ? s.failureRate : 0;
+    document.getElementById('lbl-failure-rate').textContent = s.failureRate >= 0 ? fr.toFixed(0) + '%' : '—';
+    const frFill = document.getElementById('fill-failure-rate');
+    frFill.style.width = fr + '%';
+    frFill.style.background = fr >= s.failureThreshold ? 'var(--open-bd)'
+                            : fr >= s.failureThreshold * 0.7 ? 'var(--half-bd)'
+                            : 'var(--closed-bd)';
+
+    // Slow call rate bar
+    const sr = s.slowCallRate >= 0 ? s.slowCallRate : 0;
+    document.getElementById('lbl-slow-rate').textContent = s.slowCallRate >= 0 ? sr.toFixed(0) + '%' : '—';
+    const srFill = document.getElementById('fill-slow-rate');
+    srFill.style.width = sr + '%';
+    srFill.style.background = sr >= s.slowCallThreshold ? 'var(--open-bd)'
+                            : sr >= s.slowCallThreshold * 0.7 ? 'var(--half-bd)'
+                            : 'var(--closed-bd)';
+
+    // Consecutive bar
+    const consec = s.consecutiveFailures;
+    document.getElementById('lbl-consec').textContent = consec;
+    const consecFill = document.getElementById('fill-consec');
+    consecFill.style.width = Math.min(consec / Math.max(s.failureThreshold / 10, 3) * 100, 100) + '%';
+    consecFill.style.background = consec > 3 ? 'var(--open-bd)' : consec > 1 ? 'var(--half-bd)' : 'var(--closed-bd)';
+
+    // Countdown
+    const cd = document.getElementById('countdown-section');
+    if (s.state === 'OPEN' && s.openSinceMs > 0) {
+      cd.style.display = 'block';
+      const waitMs = parseInt(document.getElementById('sl-wait').value) * 1000;
+      const elapsed = Date.now() - s.openSinceMs;
+      const remaining = Math.max(0, waitMs - elapsed);
+      const pct = (remaining / waitMs) * 100;
+      document.getElementById('fill-countdown').style.width = pct + '%';
+      document.getElementById('lbl-countdown').textContent = (remaining / 1000).toFixed(1) + 's';
+    } else {
+      cd.style.display = 'none';
+    }
+  }
+
+  // ── Log ───────────────────────────────────────────────────────────────
+  function addLog(outcome, message) {
+    const log = document.getElementById('log');
+    const color = outcome === 'SUCCESS' ? 'var(--closed-bd)'
+                : outcome === 'FAILURE' ? 'var(--open-bd)'
+                : outcome === 'BLOCKED' ? 'var(--hint)'
+                : 'var(--half-bd)';
+    const time = new Date().toLocaleTimeString('en-GB', { hour12: false });
+    const el = document.createElement('div');
+    el.className = 'log-line';
+    el.innerHTML = `<span class="log-dot" style="background:${color}"></span>
+                    <span class="log-time">${time}</span>
+                    <span>${message}</span>`;
+    log.prepend(el);
+    while (log.children.length > 60) log.removeChild(log.lastChild);
+  }
+
+  // ── Apply config ──────────────────────────────────────────────────────
+  async function applyConfig() {
+    const body = {
+      failureRateThreshold: parseInt(document.getElementById('sl-threshold').value),
+      slidingWindowSize:    parseInt(document.getElementById('sl-window').value),
+      minimumNumberOfCalls: parseInt(document.getElementById('sl-mincalls').value),
+      waitDurationSeconds:  parseInt(document.getElementById('sl-wait').value)
+    };
+    const res = await fetch(API + '/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).catch(() => null);
+    if (res) {
+      const d = await res.json();
+      addLog('info', 'Config applied: failure threshold=' + body.failureRateThreshold + '%, window=' + body.slidingWindowSize);
+    }
+  }
+
+  // ── Reset ─────────────────────────────────────────────────────────────
+  async function doReset() {
+    clearTimeout(runInterval);
+    running = false;
+    document.getElementById('btn-run').textContent = 'Start';
+    document.getElementById('btn-run').classList.add('primary');
+    document.getElementById('btn-run').classList.remove('paused');
+    document.getElementById('sl-failrate').value = 0;
+    document.getElementById('vl-failrate').textContent = '0%';
+    document.getElementById('sl-latency').value = 0;
+    document.getElementById('vl-latency').textContent = '0ms';
+    await fetch(API + '/api/reset', { method: 'POST' }).catch(() => {});
+    await refreshState();
+    addLog('info', 'Reset — circuit closed, counters cleared');
+  }
+
+  // ── Poll state every 2s ───────────────────────────────────────────────
+  pollInterval = setInterval(refreshState, 2000);
+  refreshState();
+  addLog('info', 'Dashboard ready — press Start or Fire once');
+</script>
+</body>
+</html>
